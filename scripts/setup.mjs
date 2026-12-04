@@ -81,14 +81,19 @@ if (args.rules) parameters = JSON.parse(readFileSync(args.rules, 'utf8'));
 await api('PUT', `${envPath}/app_installations/${definition.sys.id}`, { parameters });
 console.log(`App installée sur ${SPACE}/${ENV}`);
 
-// Éditeur de l'app en premier onglet, éditeur standard conservé en second.
+// L'éditeur de l'app remplace l'éditeur standard : l'éditeur standard est désactivé,
+// sinon les règles ne s'appliqueraient pas dans l'onglet « Editor ».
 for (const ctId of Object.keys(parameters.rulesByContentType ?? {})) {
   const ei = await api('GET', `${envPath}/content_types/${ctId}/editor_interface`);
+  const others = (ei.editors ?? []).filter(
+    (e) =>
+      !(e.widgetNamespace === 'app' && e.widgetId === definition.sys.id) &&
+      !(e.widgetNamespace === 'editor-builtin' && e.widgetId === 'default-editor')
+  );
   const editors = [
     { widgetNamespace: 'app', widgetId: definition.sys.id },
-    ...(ei.editors ?? [{ widgetNamespace: 'editor-builtin', widgetId: 'default-editor' }]).filter(
-      (e) => !(e.widgetNamespace === 'app' && e.widgetId === definition.sys.id)
-    ),
+    ...others,
+    { widgetNamespace: 'editor-builtin', widgetId: 'default-editor', disabled: true },
   ];
   await api('PUT', `${envPath}/content_types/${ctId}/editor_interface`, { controls: ei.controls, sidebar: ei.sidebar, editors }, {
     'X-Contentful-Version': String(ei.sys.version),
