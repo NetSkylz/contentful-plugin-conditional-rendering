@@ -19,7 +19,7 @@ const args = Object.fromEntries(
 );
 const SPACE = args.space;
 const ENV = args.env ?? 'master';
-const APP_NAME = args.name ?? 'Conditional Fields';
+const APP_NAME = args.name ?? 'Editor (CF)';
 if (!SPACE) throw new Error('--space requis');
 
 const token =
