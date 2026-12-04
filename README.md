@@ -1,79 +1,31 @@
-This project was bootstrapped with [Create Contentful App](https://github.com/contentful/create-contentful-app).
+# Conditional Fields — rendu conditionnel des champs Contentful
 
-## How to use
+App Contentful (React, TypeScript, Forma 36) qui affiche ou masque des champs de l'éditeur d'entrée selon la valeur d'autres champs.
 
-Execute create-contentful-app with npm, npx or yarn to bootstrap the example:
+## Fonctionnement
 
-```bash
-# npx
-npx create-contentful-app --typescript
+- **Éditeur d'entrée** (`entry-editor`) : affiche les champs avec les éditeurs Contentful standard et masque en direct ceux dont la règle n'est pas satisfaite.
+- **Écran de configuration** (`app-config`) : liste les content types et leurs règles, en formulaire ou en JSON pour les groupes imbriqués.
+- **Stockage** : paramètres d'installation de l'app, indexés par content type (`rulesByContentType`). Voir `src/rules/types.ts` pour le format.
 
-# npm
-npm init contentful-app -- --typescript
+### Exemple de règle
 
-# Yarn
-yarn create contentful-app --typescript
+```json
+{
+  "id": "link-needs-label",
+  "targetFields": ["link"],
+  "effect": "show",
+  "when": { "field": "linkLabel", "operator": "isFilled" }
+}
 ```
 
-## Available Scripts
+`when` accepte une condition ou un groupe `{ "combinator": "and" | "or", "conditions": [...] }`, imbriquable.
+Opérateurs : `isFilled`, `isEmpty`, `equals`, `notEquals`, `contains`, `notContains`.
+Option `clearWhenHidden: true` pour vider la valeur quand le champ est masqué.
 
-In the project directory, you can run:
+## Scripts
 
-#### `npm start`
-
-Creates or updates your app definition in Contentful, and runs the app in development mode.
-Open your app to view it in the browser.
-
-The page will reload if you make edits.
-You will also see any lint errors in the console.
-
-#### `npm run build`
-
-Builds the app for production to the `build` folder.
-It correctly bundles React in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.
-Your app is ready to be deployed!
-
-#### `npm run upload`
-
-Uploads the build folder to contentful and creates a bundle that is automatically activated.
-The command guides you through the deployment process and asks for all required arguments.
-Read [here](https://www.contentful.com/developers/docs/extensibility/app-framework/create-contentful-app/#deploy-with-contentful) for more information about the deployment process.
-
-#### `npm run upload-ci`
-
-Similar to `npm run upload` it will upload your app to contentful and activate it. The only difference is  
-that with this command all required arguments are read from the environment variables, for example when you add
-the upload command to your CI pipeline.
-
-For this command to work, the following environment variables must be set:
-
-- `CONTENTFUL_ORG_ID` - The ID of your organization
-- `CONTENTFUL_APP_DEF_ID` - The ID of the app to which to add the bundle
-- `CONTENTFUL_ACCESS_TOKEN` - A personal [access token](https://www.contentful.com/developers/docs/references/content-management-api/#/reference/personal-access-tokens)
-
-## Libraries to use
-
-To make your app look and feel like Contentful use the following libraries:
-
-- [Forma 36](https://f36.contentful.com/) – Contentful's design system
-- [Contentful Field Editors](https://www.contentful.com/developers/docs/extensibility/field-editors/) – Contentful's field editor React components
-
-## Using the `contentful-management` SDK
-
-In the default create contentful app output, a contentful management client is
-passed into each location. This can be used to interact with Contentful's
-management API. For example
-
-```js
-// Use the client
-cma.locale.getMany({}).then((locales) => console.log(locales));
-```
-
-Visit the [`contentful-management` documentation](https://www.contentful.com/developers/docs/extensibility/app-framework/sdk/#using-the-contentful-management-library)
-to find out more.
-
-## Learn More
-
-[Read more](https://www.contentful.com/developers/docs/extensibility/app-framework/create-contentful-app/) and check out the video on how to use the CLI.
+- `npm test` — tests du moteur de règles
+- `npm run build` — build de production dans `build/`
+- `npm run setup -- --space <id> --env master --rules rules/<fichier>.json` — crée la définition d'app, l'installe et active l'éditeur sur les content types concernés (token : `contentful login`)
+- `npm run upload-ci` — envoie le build sur l'hébergement Contentful (variables `CONTENTFUL_ORG_ID`, `CONTENTFUL_APP_DEF_ID`, `CONTENTFUL_ACCESS_TOKEN`)

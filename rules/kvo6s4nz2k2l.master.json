@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "rulesByContentType": {
+    "product": [
+      {
+        "id": "link-needs-label",
+        "description": "Le lien n'est disponible que si son libellé est rempli.",
+        "targetFields": ["link"],
+        "effect": "show",
+        "when": { "field": "linkLabel", "operator": "isFilled" }
+      }
+    ]
+  }
+}
