@@ -97,7 +97,7 @@ How the scripts use it:
 - **Organization / app definition** (upload and migrate): `CONTENTFUL_ORG_ID` / `CONTENTFUL_APP_DEF_ID`, then `.contentful-app.json`.
 - `npm run upload` (interactive) asks for the values it does not find.
 
-**`.contentful-app.json`** (committed) holds the organization ID and the app definition ID. `npm run setup` reuses that definition when the space belongs to the same organization; in a space of **another organization**, it creates a new definition there and rewrites the file (commit it only if that organization becomes the reference one).
+**`.contentful-app.json`** (local, ignored by git) holds the organization ID and the app definition ID. `npm run setup` writes it, and reuses that definition (or the one named by `CONTENTFUL_ORG_ID` / `CONTENTFUL_APP_DEF_ID` in `.env`) when the space belongs to the same organization; in a space of **another organization**, it creates a new definition there and rewrites the file. On a fresh clone, either run `npm run setup` or put both IDs in `.env`.
 
 ---
 
@@ -764,7 +764,7 @@ scripts/
   upload.mjs                  # npm run upload-ci
 rules/
   kvo6s4nz2k2l.master.json    # rules of the test space, for npm run setup --rules
-.contentful-app.json          # organization ID and app definition ID
+.contentful-app.json          # organization ID and app definition ID (local, written by npm run setup, not committed)
 .env.example                  # template for .env
 ```
 

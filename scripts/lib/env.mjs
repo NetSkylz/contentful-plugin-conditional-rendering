@@ -28,7 +28,14 @@ export const getManagementToken = () => {
 
 export const STATE_FILE = '.contentful-app.json';
 
-export const readAppState = () => (existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : {});
+/** Ids de l'app : CONTENTFUL_ORG_ID / CONTENTFUL_APP_DEF_ID (.env) en priorité, sinon .contentful-app.json (local, non versionné). */
+export const readAppState = () => {
+  const file = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : {};
+  return {
+    organizationId: process.env.CONTENTFUL_ORG_ID || file.organizationId,
+    appDefinitionId: process.env.CONTENTFUL_APP_DEF_ID || file.appDefinitionId,
+  };
+};
 
 /** Options sans valeur : `--yes fichier.js` ne doit pas lire `fichier.js` comme valeur de `--yes`. */
 const BOOLEAN_FLAGS = ['yes', 'replace', 'definition-only'];

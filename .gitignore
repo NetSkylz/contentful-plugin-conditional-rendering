@@ -6,3 +6,4 @@ build
 coverage
 !.env.example
 .claude/settings.local.json
+.contentful-app.json
