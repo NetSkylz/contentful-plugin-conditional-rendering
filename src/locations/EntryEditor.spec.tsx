@@ -64,9 +64,13 @@ describe('EntryEditor', () => {
     render(<EntryEditor />);
     expect(screen.queryByTestId('field-link')).toBeNull();
     expect(screen.getByTestId('field-linkLabel')).toBeInTheDocument();
+    // L'intitulé reste visible, avec la raison du masquage.
+    expect(screen.getByTestId('hidden-link')).toHaveTextContent('link');
+    expect(screen.getByTestId('hidden-link')).toHaveTextContent('This field is hidden because linkLabel is empty');
 
     act(() => setValue('linkLabel', 'Ouvrir un compte'));
     expect(screen.getByTestId('field-link')).toBeInTheDocument();
+    expect(screen.queryByTestId('hidden-link')).toBeNull();
 
     act(() => setValue('linkLabel', ''));
     expect(screen.queryByTestId('field-link')).toBeNull();

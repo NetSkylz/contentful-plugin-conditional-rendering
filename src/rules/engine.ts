@@ -1,4 +1,4 @@
-import { Condition, ConditionNode, isGroup, Rule } from './types';
+import { Condition, ConditionNode, isGroup, isRuleEnabled, Operator, Rule } from './types';
 
 /** Lit la valeur d'un champ. `locale` absent = locale par défaut. */
 export type ValueGetter = (fieldId: string, locale?: string) => unknown;
@@ -78,20 +78,55 @@ export const evaluate = (node: ConditionNode, getValue: ValueGetter): boolean =>
   return evaluateCondition(node, getValue);
 };
 
-/** Retourne l'ensemble des champs à masquer. Un champ est masqué si au moins une règle le masque. */
-export const computeHiddenFields = (rules: Rule[], getValue: ValueGetter): Set<string> => {
-  const hidden = new Set<string>();
-  for (const rule of rules) {
-    const matches = evaluate(rule.when, getValue);
-    const hide = rule.effect === 'show' ? !matches : matches;
-    if (hide) rule.targetFields.forEach((f) => hidden.add(f));
-  }
-  return hidden;
+/** Règles prises en compte par le moteur (les règles désactivées sont ignorées). */
+export const activeRules = (rules: Rule[]): Rule[] => rules.filter(isRuleEnabled);
+
+/** Vrai si la règle masque actuellement ses champs cibles. */
+export const ruleHides = (rule: Rule, getValue: ValueGetter): boolean => {
+  const matches = evaluate(rule.when, getValue);
+  return rule.effect === 'show' ? !matches : matches;
 };
+
+/** Pour chaque champ masqué, les règles actives responsables (dans l'ordre de définition). */
+export const computeHidingRules = (rules: Rule[], getValue: ValueGetter): Map<string, Rule[]> => {
+  const byField = new Map<string, Rule[]>();
+  for (const rule of activeRules(rules)) {
+    if (!ruleHides(rule, getValue)) continue;
+    for (const f of rule.targetFields) {
+      const list = byField.get(f) ?? [];
+      if (!list.includes(rule)) list.push(rule);
+      byField.set(f, list);
+    }
+  }
+  return byField;
+};
+
+/** Retourne l'ensemble des champs à masquer. Un champ est masqué si au moins une règle le masque. */
+export const computeHiddenFields = (rules: Rule[], getValue: ValueGetter): Set<string> =>
+  new Set(computeHidingRules(rules, getValue).keys());
+
+const NEGATED_OPERATOR: Record<Operator, Operator> = {
+  isFilled: 'isEmpty',
+  isEmpty: 'isFilled',
+  equals: 'notEquals',
+  notEquals: 'equals',
+  contains: 'notContains',
+  notContains: 'contains',
+};
+
+/** Négation logique d'une condition (lois de De Morgan pour les groupes). */
+export const negateCondition = (node: ConditionNode): ConditionNode =>
+  isGroup(node)
+    ? { combinator: node.combinator === 'and' ? 'or' : 'and', conditions: node.conditions.map(negateCondition) }
+    : { ...node, operator: NEGATED_OPERATOR[node.operator] ?? node.operator };
+
+/** Condition qui explique pourquoi la règle masque ses champs : `when` pour « hide », sa négation pour « show ». */
+export const hidingReason = (rule: Rule): ConditionNode =>
+  rule.effect === 'show' ? negateCondition(rule.when) : rule.when;
 
 /** Champs dont la valeur doit être vidée quand ils sont masqués. */
 export const fieldsToClearWhenHidden = (rules: Rule[]): Set<string> =>
-  new Set(rules.filter((r) => r.clearWhenHidden).flatMap((r) => r.targetFields));
+  new Set(activeRules(rules).filter((r) => r.clearWhenHidden).flatMap((r) => r.targetFields));
 
 /** Liste (sans doublons) de tous les champs lus par les conditions. */
 export const collectWatchedFields = (rules: Rule[]): string[] => {
@@ -100,6 +135,6 @@ export const collectWatchedFields = (rules: Rule[]): string[] => {
     if (isGroup(node)) node.conditions.forEach(walk);
     else ids.add(node.field);
   };
-  rules.forEach((r) => walk(r.when));
+  activeRules(rules).forEach((r) => walk(r.when));
   return [...ids];
 };

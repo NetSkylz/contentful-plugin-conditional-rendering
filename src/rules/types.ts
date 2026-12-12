@@ -70,14 +70,19 @@ export type Effect = 'show' | 'hide';
 
 export interface Rule {
   id: string;
-  /** Description libre, affichée dans l'écran de configuration. */
+  /** Description libre, modifiable et affichée dans l'écran de configuration. */
   description?: string;
   targetFields: string[];
   effect: Effect;
   when: ConditionNode;
   /** Vide la valeur des champs cibles quand ils deviennent masqués. */
   clearWhenHidden?: boolean;
+  /** `false` = règle désactivée : conservée mais ignorée par le moteur. Absent = active. */
+  enabled?: boolean;
 }
+
+/** Une règle est active sauf si `enabled` vaut explicitement `false`. */
+export const isRuleEnabled = (rule: Rule): boolean => rule.enabled !== false;
 
 export type RulesByContentType = Record<string, Rule[]>;
 

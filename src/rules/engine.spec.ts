@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collectWatchedFields, computeHiddenFields, evaluate, isEmptyValue } from './engine';
+import { collectWatchedFields, computeHiddenFields, evaluate, fieldsToClearWhenHidden, isEmptyValue, computeHidingRules, hidingReason, negateCondition } from './engine';
 import { Rule } from './types';
 import { validateRules } from './validate';
 
@@ -83,8 +83,62 @@ describe('validateRules', () => {
       [linkRule, { ...linkRule, when: { field: 'nope', operator: 'equals' } }],
       ['link', 'linkLabel']
     );
-    expect(errors.join('\n')).toMatch(/en double/);
+    expect(errors.join('\n')).toMatch(/duplicate id/);
     expect(errors.join('\n')).toMatch(/nope/);
-    expect(errors.join('\n')).toMatch(/demande une valeur/);
+    expect(errors.join('\n')).toMatch(/requires a value/);
+  });
+});
+
+describe('règle désactivée', () => {
+  const disabled: Rule = { ...linkRule, enabled: false, clearWhenHidden: true };
+
+  it("n'est pas appliquée par le moteur", () => {
+    expect(computeHiddenFields([disabled], getter({})).has('link')).toBe(false);
+    expect(fieldsToClearWhenHidden([disabled]).size).toBe(0);
+    expect(collectWatchedFields([disabled])).toEqual([]);
+  });
+
+  it('est réappliquée avec enabled: true ou sans le champ', () => {
+    expect(computeHiddenFields([{ ...disabled, enabled: true }], getter({})).has('link')).toBe(true);
+    expect(computeHiddenFields([linkRule], getter({})).has('link')).toBe(true);
+  });
+
+  it('valide enabled comme booléen', () => {
+    expect(validateRules([disabled], ['link', 'linkLabel'])).toEqual([]);
+    expect(validateRules([{ ...linkRule, enabled: 'non' }], ['link', 'linkLabel'])).toHaveLength(1);
+  });
+});
+
+describe('raison du masquage', () => {
+  it('associe chaque champ masqué aux règles qui le masquent', () => {
+    const hideRule: Rule = { id: 'h', targetFields: ['link', 'x'], effect: 'hide', when: { field: 'a', operator: 'isFilled' } };
+    const byField = computeHidingRules([linkRule, hideRule], getter({ a: 'oui' }));
+    expect(byField.get('link')?.map((r) => r.id)).toEqual(['link-needs-label', 'h']);
+    expect(byField.get('x')?.map((r) => r.id)).toEqual(['h']);
+    expect(byField.has('linkLabel')).toBe(false);
+  });
+
+  it('explique une règle « show » par la négation de sa condition', () => {
+    expect(hidingReason(linkRule)).toEqual({ field: 'linkLabel', operator: 'isEmpty' });
+    const hideRule: Rule = { id: 'h', targetFields: ['x'], effect: 'hide', when: { field: 'a', operator: 'isFilled' } };
+    expect(hidingReason(hideRule)).toEqual(hideRule.when);
+  });
+
+  it('applique De Morgan aux groupes', () => {
+    expect(
+      negateCondition({
+        combinator: 'and',
+        conditions: [
+          { field: 'a', operator: 'equals', value: 'x' },
+          { combinator: 'or', conditions: [{ field: 'b', operator: 'contains', value: 'y' }] },
+        ],
+      })
+    ).toEqual({
+      combinator: 'or',
+      conditions: [
+        { field: 'a', operator: 'notEquals', value: 'x' },
+        { combinator: 'and', conditions: [{ field: 'b', operator: 'notContains', value: 'y' }] },
+      ],
+    });
   });
 });

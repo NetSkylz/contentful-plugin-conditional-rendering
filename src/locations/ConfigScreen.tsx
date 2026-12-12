@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfigAppSDK } from '@contentful/app-sdk';
 import {
   Badge,
@@ -9,22 +9,29 @@ import {
   Flex,
   FormControl,
   Heading,
+  IconButton,
+  NavList,
   Note,
   Paragraph,
   Select,
   Spinner,
   Stack,
+  Switch,
   Text,
   TextInput,
   Textarea,
 } from '@contentful/f36-components';
 import { css } from '@emotion/css';
+import { TrashSimpleIcon } from '@contentful/f36-icons';
+import tokens from '@contentful/f36-tokens';
 import { useSDK } from '@contentful/react-apps-toolkit';
 import {
   AppInstallationParameters,
+  ComparableValue,
   Condition,
   ConditionGroup,
   isGroup,
+  isRuleEnabled,
   Operator,
   OPERATORS,
   Rule,
@@ -32,11 +39,14 @@ import {
   RulesByContentType,
   VALUELESS_OPERATORS,
 } from '../rules/types';
-import { describeCondition, readParameters, validateRules } from '../rules/validate';
+import { readParameters, validateRules } from '../rules/validate';
+import { MessageKey, t, tPlural } from '../i18n';
 
 interface CtField {
   id: string;
   name: string;
+  /** Valeurs prédéfinies (validation `in`), absent si la saisie est libre. */
+  options?: ComparableValue[];
 }
 interface CtInfo {
   id: string;
@@ -44,18 +54,59 @@ interface CtInfo {
   fields: CtField[];
 }
 
-const OPERATOR_LABELS: Record<Operator, string> = {
-  isFilled: 'est rempli',
-  isEmpty: 'est vide',
-  equals: 'vaut',
-  notEquals: 'ne vaut pas',
-  contains: 'contient',
-  notContains: 'ne contient pas',
-};
+const operatorLabel = (op: Operator) => t(`operator.${op}` as MessageKey);
 
 const styles = {
-  page: css({ margin: '48px auto', maxWidth: '960px', padding: '0 24px' }),
+  page: css({ margin: '48px auto', maxWidth: '1200px', padding: '0 24px' }),
+  sidebar: css({ width: '280px', flexShrink: 0, position: 'sticky', top: '24px' }),
+  content: css({ flex: 1, minWidth: 0 }),
   mono: css({ fontFamily: 'monospace', fontSize: '13px' }),
+  disabledBody: css({ opacity: 0.55 }),
+};
+
+const isBuiltinEditor = (e: { widgetNamespace: string; widgetId: string }) =>
+  e.widgetNamespace === 'editor-builtin' && e.widgetId === 'default-editor';
+
+/**
+ * Désactive (ou réactive) l'éditeur d'entrée standard d'un content type.
+ * Avec des règles, l'éditeur de l'app passe en premier et l'onglet « Editor » est désactivé.
+ */
+const syncDefaultEditor = async (sdk: ConfigAppSDK, contentTypeId: string, hasRules: boolean) => {
+  const ei = await sdk.cma.editorInterface.get({ contentTypeId });
+  const editors = ei.editors ?? [];
+  const isApp = (e: { widgetNamespace: string; widgetId: string }) =>
+    e.widgetNamespace === 'app' && e.widgetId === sdk.ids.app;
+  const builtin = editors.find(isBuiltinEditor);
+  let next;
+  if (hasRules) {
+    if (editors[0] && isApp(editors[0]) && (!builtin || builtin.disabled)) return;
+    next = [
+      { widgetNamespace: 'app', widgetId: sdk.ids.app },
+      ...editors.filter((e) => !isApp(e) && !isBuiltinEditor(e)),
+      { widgetNamespace: 'editor-builtin', widgetId: 'default-editor', disabled: true },
+    ];
+  } else {
+    if (!builtin?.disabled) return;
+    next = editors.map((e) => (isBuiltinEditor(e) ? { widgetNamespace: e.widgetNamespace, widgetId: e.widgetId } : e));
+  }
+  await sdk.cma.editorInterface.update({ contentTypeId }, { ...ei, editors: next } as typeof ei);
+};
+
+interface FieldWithValidations {
+  validations?: { in?: (string | number)[] }[];
+  items?: { validations?: { in?: (string | number)[] }[] };
+}
+
+/** Valeurs prédéfinies d'un champ : validation `in` du champ, ou de ses éléments pour une liste. */
+const predefinedValues = (field: FieldWithValidations): ComparableValue[] | undefined => {
+  const validations = [...(field.validations ?? []), ...(field.items?.validations ?? [])];
+  return validations.find((v) => v.in?.length)?.in;
+};
+
+/** Option correspondant à une valeur, sans tenir compte de la casse (comme le moteur). */
+const findOption = (options: ComparableValue[], value: unknown) => {
+  const normalize = (v: unknown) => String(v ?? '').trim().toLowerCase();
+  return options.find((o) => normalize(o) === normalize(value));
 };
 
 const newRuleId = () => `rule-${Math.random().toString(36).slice(2, 8)}`;
@@ -85,14 +136,23 @@ const ConditionRow = ({
   onRemove?: () => void;
 }) => {
   const needsValue = !VALUELESS_OPERATORS.includes(condition.operator);
+  const options = fields.find((f) => f.id === condition.field)?.options;
+  const value = String(condition.value ?? '');
+  const selectedOption = options && findOption(options, value);
   return (
     <Flex gap="spacingS" alignItems="center">
       <Select
         value={condition.field}
-        onChange={(e) => onChange({ ...condition, field: e.target.value })}
-        aria-label="Champ observé"
+        onChange={(e) => {
+          const next: Condition = { ...condition, field: e.target.value };
+          // Une valeur absente de la liste du nouveau champ n'a plus de sens.
+          const nextOptions = fields.find((f) => f.id === next.field)?.options;
+          if (nextOptions && next.value !== undefined) next.value = findOption(nextOptions, next.value) ?? '';
+          onChange(next);
+        }}
+        aria-label={t('config.watchedField')}
       >
-        <Select.Option value="">Choisir un champ…</Select.Option>
+        <Select.Option value="">{t('config.chooseField')}</Select.Option>
         {fields.map((f) => (
           <Select.Option key={f.id} value={f.id}>
             {f.name}
@@ -108,25 +168,43 @@ const ConditionRow = ({
           else if (next.value === undefined) next.value = '';
           onChange(next);
         }}
-        aria-label="Opérateur"
+        aria-label={t('config.operator')}
       >
         {OPERATORS.map((op) => (
           <Select.Option key={op} value={op}>
-            {OPERATOR_LABELS[op]}
+            {operatorLabel(op)}
           </Select.Option>
         ))}
       </Select>
-      {needsValue && (
+      {needsValue && options && (
+        <Select
+          value={String(selectedOption ?? value)}
+          onChange={(e) =>
+            onChange({ ...condition, value: options.find((o) => String(o) === e.target.value) ?? e.target.value })
+          }
+          aria-label={t('config.value')}
+        >
+          <Select.Option value="">{t('config.choose')}</Select.Option>
+          {/* Valeur existante hors liste (règle en JSON ou migration, liste modifiée) : conservée. */}
+          {value && selectedOption === undefined && <Select.Option value={value}>{value}</Select.Option>}
+          {options.map((o) => (
+            <Select.Option key={String(o)} value={String(o)}>
+              {String(o)}
+            </Select.Option>
+          ))}
+        </Select>
+      )}
+      {needsValue && !options && (
         <TextInput
-          value={String(condition.value ?? '')}
+          value={value}
           onChange={(e) => onChange({ ...condition, value: e.target.value })}
-          placeholder="Valeur"
-          aria-label="Valeur"
+          placeholder={t('config.value')}
+          aria-label={t('config.value')}
         />
       )}
       {onRemove && (
         <Button variant="transparent" size="small" onClick={onRemove}>
-          Retirer
+          {t('config.remove')}
         </Button>
       )}
     </Flex>
@@ -150,132 +228,196 @@ const RuleEditor = ({
   const group = toFlatGroup(rule);
 
   const updateGroup = (next: ConditionGroup) => onChange({ ...rule, when: fromFlatGroup(next) });
+  const enabled = isRuleEnabled(rule);
+  // L'id fait partie de la clé React de la carte : il n'est appliqué qu'à la sortie du champ.
+  const [idDraft, setIdDraft] = useState(rule.id);
+  const commitId = () => {
+    const id = idDraft.trim();
+    if (id && id !== rule.id) onChange({ ...rule, id });
+    else setIdDraft(rule.id);
+  };
 
   return (
     <Card padding="default">
       <Stack flexDirection="column" alignItems="stretch" spacing="spacingM">
-        <Flex justifyContent="space-between" alignItems="center">
-          <Text fontWeight="fontWeightDemiBold" className={styles.mono}>
-            {rule.id}
-          </Text>
-          <Button variant="negative" size="small" onClick={onRemove}>
-            Supprimer la règle
-          </Button>
-        </Flex>
-
-        <FormControl marginBottom="none">
-          <FormControl.Label>Champs concernés</FormControl.Label>
-          <Flex gap="spacingM" flexWrap="wrap">
-            {fields.map((f) => (
-              <Checkbox
-                key={f.id}
-                isChecked={rule.targetFields.includes(f.id)}
-                onChange={(e) =>
-                  onChange({
-                    ...rule,
-                    targetFields: e.target.checked
-                      ? [...rule.targetFields, f.id]
-                      : rule.targetFields.filter((id) => id !== f.id),
-                  })
-                }
-              >
-                {f.name}
-              </Checkbox>
-            ))}
+        <Flex justifyContent="space-between" alignItems="center" gap="spacingS">
+          <Flex alignItems="center" gap="spacingS">
+            <Text fontWeight="fontWeightDemiBold" className={styles.mono}>
+              {rule.id}
+            </Text>
+            <Badge variant={enabled ? 'positive' : 'secondary'}>
+              {enabled ? t('config.ruleEnabled') : t('config.ruleDisabled')}
+            </Badge>
           </Flex>
-        </FormControl>
-
-        <Flex gap="spacingS" alignItems="center">
-          <Select
-            value={rule.effect}
-            onChange={(e) => onChange({ ...rule, effect: e.target.value as Rule['effect'] })}
-            aria-label="Effet"
-          >
-            <Select.Option value="show">Afficher seulement si</Select.Option>
-            <Select.Option value="hide">Masquer si</Select.Option>
-          </Select>
-          {!jsonMode && group.conditions.length > 1 && (
-            <Select
-              value={group.combinator}
-              onChange={(e) => updateGroup({ ...group, combinator: e.target.value as 'and' | 'or' })}
-              aria-label="Combinaison"
-            >
-              <Select.Option value="and">toutes les conditions (ET)</Select.Option>
-              <Select.Option value="or">au moins une condition (OU)</Select.Option>
-            </Select>
-          )}
-        </Flex>
-
-        {jsonMode ? (
-          <FormControl isInvalid={!!jsonError} marginBottom="none">
-            <FormControl.Label>Condition (JSON, groupes ET/OU imbriqués)</FormControl.Label>
-            <Textarea
-              className={styles.mono}
-              rows={10}
-              value={jsonDraft}
-              onChange={(e) => {
-                setJsonDraft(e.target.value);
-                try {
-                  const when = JSON.parse(e.target.value);
-                  setJsonError(null);
-                  onChange({ ...rule, when });
-                } catch {
-                  setJsonError('JSON invalide');
-                }
-              }}
-            />
-            {jsonError && <FormControl.ValidationMessage>{jsonError}</FormControl.ValidationMessage>}
-          </FormControl>
-        ) : (
-          <Stack flexDirection="column" alignItems="flex-start" spacing="spacingXs">
-            {group.conditions.map((c, i) => (
-              <ConditionRow
-                key={i}
-                condition={c as Condition}
-                fields={fields}
-                onChange={(next) =>
-                  updateGroup({ ...group, conditions: group.conditions.map((x, j) => (j === i ? next : x)) })
-                }
-                onRemove={
-                  group.conditions.length > 1
-                    ? () => updateGroup({ ...group, conditions: group.conditions.filter((_, j) => j !== i) })
-                    : undefined
-                }
-              />
-            ))}
-          </Stack>
-        )}
-
-        <Flex gap="spacingS" alignItems="center" flexWrap="wrap">
-          {!jsonMode && (
+          <Flex alignItems="center" gap="spacingS">
             <Button
               size="small"
-              onClick={() =>
-                updateGroup({ ...group, conditions: [...group.conditions, { field: '', operator: 'isFilled' }] })
-              }
+              variant="transparent"
+              isDisabled={jsonMode && !isSimpleRule(rule)}
+              onClick={() => {
+                if (!jsonMode) setJsonDraft(JSON.stringify(rule.when, null, 2));
+                setJsonMode(!jsonMode);
+              }}
             >
-              Ajouter une condition
+              {jsonMode ? t('config.backToForm') : t('config.editJson')}
             </Button>
-          )}
-          <Button
-            size="small"
-            variant="transparent"
-            isDisabled={jsonMode && !isSimpleRule(rule)}
-            onClick={() => {
-              if (!jsonMode) setJsonDraft(JSON.stringify(rule.when, null, 2));
-              setJsonMode(!jsonMode);
-            }}
-          >
-            {jsonMode ? 'Revenir au formulaire' : 'Éditer en JSON'}
-          </Button>
-          <Checkbox
-            isChecked={!!rule.clearWhenHidden}
-            onChange={(e) => onChange({ ...rule, clearWhenHidden: e.target.checked || undefined })}
-          >
-            Vider la valeur quand le champ est masqué
-          </Checkbox>
+            <IconButton
+              variant="secondary"
+              size="small"
+              icon={<TrashSimpleIcon color={tokens.red600} />}
+              aria-label={t('config.deleteRule')}
+              withTooltip
+              tooltipProps={{ content: t('config.deleteRule'), placement: 'top' }}
+              onClick={onRemove}
+            />
+            <Switch
+              aria-label={t('config.ruleEnabled')}
+              isChecked={enabled}
+              onChange={(e) => {
+                // Active = champ absent, pour garder le JSON des règles existantes inchangé.
+                const next = { ...rule };
+                if (e.target.checked) delete next.enabled;
+                else next.enabled = false;
+                onChange(next);
+              }}
+            />
+          </Flex>
         </Flex>
-        <Text fontColor="gray600">Résumé : {describeCondition(rule.when)}</Text>
+
+        <Stack
+          flexDirection="column"
+          alignItems="stretch"
+          spacing="spacingM"
+          className={enabled ? undefined : styles.disabledBody}
+        >
+          <Flex gap="spacingM" alignItems="flex-start">
+            <FormControl marginBottom="none" style={{ flex: '0 0 260px' }}>
+              <FormControl.Label>{t('config.ruleId')}</FormControl.Label>
+              <TextInput
+                className={styles.mono}
+                value={idDraft}
+                onChange={(e) => setIdDraft(e.target.value)}
+                onBlur={commitId}
+                onKeyDown={(e) => e.key === 'Enter' && commitId()}
+              />
+              <FormControl.HelpText>{t('config.ruleIdHelp')}</FormControl.HelpText>
+            </FormControl>
+            <FormControl marginBottom="none" style={{ flex: 1 }}>
+              <FormControl.Label>{t('config.ruleDescription')}</FormControl.Label>
+              <TextInput
+                value={rule.description ?? ''}
+                placeholder={t('config.ruleDescriptionPlaceholder')}
+                onChange={(e) => {
+                  const next: Rule = { ...rule, description: e.target.value };
+                  if (!e.target.value) delete next.description;
+                  onChange(next);
+                }}
+              />
+            </FormControl>
+          </Flex>
+
+          <FormControl marginBottom="none">
+            <FormControl.Label>{t('config.targetFields')}</FormControl.Label>
+            <Flex gap="spacingM" flexWrap="wrap">
+              {fields.map((f) => (
+                <Checkbox
+                  key={f.id}
+                  isChecked={rule.targetFields.includes(f.id)}
+                  onChange={(e) =>
+                    onChange({
+                      ...rule,
+                      targetFields: e.target.checked
+                        ? [...rule.targetFields, f.id]
+                        : rule.targetFields.filter((id) => id !== f.id),
+                    })
+                  }
+                >
+                  {f.name}
+                </Checkbox>
+              ))}
+            </Flex>
+          </FormControl>
+
+          <Flex gap="spacingS" alignItems="center">
+            <Select
+              value={rule.effect}
+              onChange={(e) => onChange({ ...rule, effect: e.target.value as Rule['effect'] })}
+              aria-label={t('config.effect')}
+            >
+              <Select.Option value="show">{t('config.effect.show')}</Select.Option>
+              <Select.Option value="hide">{t('config.effect.hide')}</Select.Option>
+            </Select>
+            {!jsonMode && group.conditions.length > 1 && (
+              <Select
+                value={group.combinator}
+                onChange={(e) => updateGroup({ ...group, combinator: e.target.value as 'and' | 'or' })}
+                aria-label={t('config.combinator')}
+              >
+                <Select.Option value="and">{t('config.combinator.and')}</Select.Option>
+                <Select.Option value="or">{t('config.combinator.or')}</Select.Option>
+              </Select>
+            )}
+          </Flex>
+
+          {jsonMode ? (
+            <FormControl isInvalid={!!jsonError} marginBottom="none">
+              <FormControl.Label>{t('config.jsonLabel')}</FormControl.Label>
+              <Textarea
+                className={styles.mono}
+                rows={10}
+                value={jsonDraft}
+                onChange={(e) => {
+                  setJsonDraft(e.target.value);
+                  try {
+                    const when = JSON.parse(e.target.value);
+                    setJsonError(null);
+                    onChange({ ...rule, when });
+                  } catch {
+                    setJsonError(t('config.invalidJson'));
+                  }
+                }}
+              />
+              {jsonError && <FormControl.ValidationMessage>{jsonError}</FormControl.ValidationMessage>}
+            </FormControl>
+          ) : (
+            <Stack flexDirection="column" alignItems="flex-start" spacing="spacingXs">
+              {group.conditions.map((c, i) => (
+                <ConditionRow
+                  key={i}
+                  condition={c as Condition}
+                  fields={fields}
+                  onChange={(next) =>
+                    updateGroup({ ...group, conditions: group.conditions.map((x, j) => (j === i ? next : x)) })
+                  }
+                  onRemove={
+                    group.conditions.length > 1
+                      ? () => updateGroup({ ...group, conditions: group.conditions.filter((_, j) => j !== i) })
+                      : undefined
+                  }
+                />
+              ))}
+            </Stack>
+          )}
+
+          <Flex gap="spacingS" alignItems="center" flexWrap="wrap">
+            {!jsonMode && (
+              <Button
+                size="small"
+                onClick={() =>
+                  updateGroup({ ...group, conditions: [...group.conditions, { field: '', operator: 'isFilled' }] })
+                }
+              >
+                {t('config.addCondition')}
+              </Button>
+            )}
+            <Checkbox
+              isChecked={!!rule.clearWhenHidden}
+              onChange={(e) => onChange({ ...rule, clearWhenHidden: e.target.checked || undefined })}
+            >
+              {t('config.clearWhenHidden')}
+            </Checkbox>
+          </Flex>
+        </Stack>
       </Stack>
     </Card>
   );
@@ -288,6 +430,10 @@ const ConfigScreen = () => {
   const [rulesByContentType, setRules] = useState<RulesByContentType>({});
   const [contentTypes, setContentTypes] = useState<CtInfo[] | null>(null);
   const [toAdd, setToAdd] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  // Content types avec règles au chargement et au dernier enregistrement (pour l'onglet « Editor » standard).
+  const initialCts = useRef<string[]>([]);
+  const savedCts = useRef<string[]>([]);
 
   const ctById = useMemo(
     () => Object.fromEntries((contentTypes ?? []).map((ct) => [ct.id, ct])),
@@ -299,7 +445,7 @@ const ConfigScreen = () => {
     for (const [ctId, rules] of Object.entries(rulesByContentType)) {
       const ct = ctById[ctId];
       const errors = validateRules(rules, ct?.fields.map((f) => f.id));
-      if (!ct) errors.unshift(`Le content type « ${ctId} » n'existe pas dans cet environnement.`);
+      if (!ct) errors.unshift(t('config.unknownContentType', { id: ctId }));
       if (errors.length) out[ctId] = errors;
     }
     return out;
@@ -308,7 +454,7 @@ const ConfigScreen = () => {
   const onConfigure = useCallback(async () => {
     const invalid = Object.keys(errorsByCt);
     if (invalid.length) {
-      sdk.notifier.error(`Règles invalides pour : ${invalid.join(', ')}. Corrige-les avant d'enregistrer.`);
+      sdk.notifier.error(t('config.invalidRulesFor', { list: invalid.join(', ') }));
       return false;
     }
     const cleaned: RulesByContentType = {};
@@ -319,6 +465,7 @@ const ConfigScreen = () => {
     Object.keys(cleaned).forEach((ctId) => (EditorInterface[ctId] = { editors: { position: 0 } }));
 
     const parameters: AppInstallationParameters = { version: RULES_FORMAT_VERSION, rulesByContentType: cleaned };
+    savedCts.current = Object.keys(cleaned);
     return { parameters, targetState: { EditorInterface } };
   }, [errorsByCt, rulesByContentType, sdk]);
 
@@ -326,17 +473,39 @@ const ConfigScreen = () => {
     sdk.app.onConfigure(() => onConfigure());
   }, [sdk, onConfigure]);
 
+  // Après l'enregistrement : l'éditeur standard est désactivé sur les content types avec règles
+  // (sinon l'onglet « Editor » les ignore) et réactivé sur ceux qui n'en ont plus.
+  useEffect(() => {
+    sdk.app.onConfigurationCompleted?.(async (err) => {
+      if (err) return;
+      const withRules = savedCts.current;
+      const withoutRules = initialCts.current.filter((id) => !withRules.includes(id));
+      const failed: string[] = [];
+      for (const contentTypeId of [...withRules, ...withoutRules]) {
+        try {
+          await syncDefaultEditor(sdk, contentTypeId, withRules.includes(contentTypeId));
+        } catch {
+          failed.push(contentTypeId);
+        }
+      }
+      initialCts.current = withRules;
+      if (failed.length) sdk.notifier.warning(t('config.editorUpdateFailed', { list: failed.join(', ') }));
+    });
+  }, [sdk]);
+
   useEffect(() => {
     (async () => {
       const current = await sdk.app.getParameters();
-      setRules(readParameters(current).rulesByContentType);
+      const initial = readParameters(current).rulesByContentType;
+      initialCts.current = Object.keys(initial);
+      setRules(initial);
       const { items } = await sdk.cma.contentType.getMany({ query: { limit: 1000 } });
       setContentTypes(
         items
           .map((ct) => ({
             id: ct.sys.id,
             name: ct.name,
-            fields: ct.fields.filter((f) => !f.omitted).map((f) => ({ id: f.id, name: f.name })),
+            fields: ct.fields.filter((f) => !f.omitted).map((f) => ({ id: f.id, name: f.name, options: predefinedValues(f) })),
           }))
           .sort((a, b) => a.name.localeCompare(b.name))
       );
@@ -354,95 +523,109 @@ const ConfigScreen = () => {
     );
   }
 
-  const configured = Object.keys(rulesByContentType);
+  const configured = Object.keys(rulesByContentType).sort((a, b) =>
+    (ctById[a]?.name ?? a).localeCompare(ctById[b]?.name ?? b)
+  );
   const available = contentTypes.filter((ct) => !configured.includes(ct.id));
+  const currentId = selected && configured.includes(selected) ? selected : configured[0] ?? null;
+
+  const removeCt = (ctId: string) =>
+    setRules((prev) => {
+      const next = { ...prev };
+      delete next[ctId];
+      return next;
+    });
+
+  const confirmRemoveRule = async (ctId: string, rule: Rule, index: number) => {
+    const confirmed = await sdk.dialogs.openConfirm({
+      title: t('config.deleteRuleTitle'),
+      message: t('config.deleteRuleMessage', { id: rule.id }),
+      intent: 'negative',
+      confirmLabel: t('config.deleteRule'),
+      cancelLabel: t('config.cancel'),
+    });
+    if (confirmed) updateCt(ctId, rulesByContentType[ctId].filter((_, j) => j !== index));
+  };
+
+  const renderDetail = (ctId: string) => {
+    const ct = ctById[ctId];
+    const rules = rulesByContentType[ctId];
+    const fields = ct?.fields ?? [];
+    return (
+      <Box>
+        <Flex alignItems="center" gap="spacingS" marginBottom="spacingM">
+          <Heading as="h2" marginBottom="none">
+            {ct?.name ?? ctId}
+          </Heading>
+          <Badge variant="secondary">{ctId}</Badge>
+          <Badge variant={rules.length ? 'primary' : 'warning'}>
+            {tPlural('config.ruleCount', rules.length)}
+          </Badge>
+          <Box style={{ marginLeft: 'auto' }}>
+            <Button
+              variant="primary"
+              size="small"
+              onClick={() =>
+                updateCt(ctId, [
+                  ...rules,
+                  {
+                    id: newRuleId(),
+                    targetFields: [],
+                    effect: 'show',
+                    when: { field: '', operator: 'isFilled' },
+                    clearWhenHidden: true,
+                  },
+                ])
+              }
+            >
+              {t('config.addRule')}
+            </Button>
+          </Box>
+        </Flex>
+        {errorsByCt[ctId] && (
+          <Note variant="negative" style={{ marginBottom: '12px' }}>
+            {errorsByCt[ctId].map((e) => (
+              <div key={e}>{e}</div>
+            ))}
+          </Note>
+        )}
+        {rules.length === 0 && (
+          <Paragraph fontColor="gray600">{t('config.noRules')}</Paragraph>
+        )}
+        <Stack flexDirection="column" alignItems="stretch" spacing="spacingS">
+          {rules.map((rule, i) => (
+            <RuleEditor
+              key={ctId + rule.id + i}
+              rule={rule}
+              fields={fields}
+              onChange={(next) => updateCt(ctId, rules.map((r, j) => (j === i ? next : r)))}
+              onRemove={() => confirmRemoveRule(ctId, rule, i)}
+            />
+          ))}
+        </Stack>
+        {rules.length === 0 && (
+          <Flex marginTop="spacingS">
+            <Button size="small" variant="transparent" onClick={() => removeCt(ctId)}>
+              {t('config.removeContentType')}
+            </Button>
+          </Flex>
+        )}
+      </Box>
+    );
+  };
 
   return (
     <Box className={styles.page}>
-      <Heading as="h1">Rendu conditionnel des champs</Heading>
-      <Paragraph>
-        Définis, pour chaque content type, quels champs s'affichent selon la valeur d'autres champs. L'éditeur
-        d'entrée de l'app est activé automatiquement sur les content types qui ont au moins une règle. Clique sur
-        « Save » en haut à droite pour enregistrer.
-      </Paragraph>
+      <Heading as="h1">{t('config.title')}</Heading>
+      <Paragraph>{t('config.intro')}</Paragraph>
 
-      <Stack flexDirection="column" alignItems="stretch" spacing="spacingXl" marginTop="spacingL">
-        {configured.map((ctId) => {
-          const ct = ctById[ctId];
-          const rules = rulesByContentType[ctId];
-          const fields = ct?.fields ?? [];
-          return (
-            <Box key={ctId}>
-              <Flex alignItems="center" gap="spacingS" marginBottom="spacingS">
-                <Heading as="h2" marginBottom="none">
-                  {ct?.name ?? ctId}
-                </Heading>
-                <Badge variant="secondary">{ctId}</Badge>
-                <Badge variant={rules.length ? 'primary' : 'warning'}>
-                  {rules.length} règle{rules.length > 1 ? 's' : ''}
-                </Badge>
-              </Flex>
-              {errorsByCt[ctId] && (
-                <Note variant="negative" style={{ marginBottom: '12px' }}>
-                  {errorsByCt[ctId].map((e) => (
-                    <div key={e}>{e}</div>
-                  ))}
-                </Note>
-              )}
-              <Stack flexDirection="column" alignItems="stretch" spacing="spacingS">
-                {rules.map((rule, i) => (
-                  <RuleEditor
-                    key={rule.id + i}
-                    rule={rule}
-                    fields={fields}
-                    onChange={(next) => updateCt(ctId, rules.map((r, j) => (j === i ? next : r)))}
-                    onRemove={() => updateCt(ctId, rules.filter((_, j) => j !== i))}
-                  />
-                ))}
-              </Stack>
-              <Flex gap="spacingS" marginTop="spacingS">
-                <Button
-                  size="small"
-                  onClick={() =>
-                    updateCt(ctId, [
-                      ...rules,
-                      {
-                        id: newRuleId(),
-                        targetFields: [],
-                        effect: 'show',
-                        when: { field: '', operator: 'isFilled' },
-                      },
-                    ])
-                  }
-                >
-                  Ajouter une règle
-                </Button>
-                {rules.length === 0 && (
-                  <Button
-                    size="small"
-                    variant="transparent"
-                    onClick={() =>
-                      setRules((prev) => {
-                        const next = { ...prev };
-                        delete next[ctId];
-                        return next;
-                      })
-                    }
-                  >
-                    Retirer ce content type
-                  </Button>
-                )}
-              </Flex>
-            </Box>
-          );
-        })}
-
-        <Card>
-          <FormControl marginBottom="none">
-            <FormControl.Label>Ajouter des règles à un content type</FormControl.Label>
-            <Flex gap="spacingS">
-              <Select value={toAdd} onChange={(e) => setToAdd(e.target.value)}>
-                <Select.Option value="">Choisir…</Select.Option>
+      <Flex gap="spacingXl" alignItems="flex-start" marginTop="spacingL">
+        <Box as="aside" className={styles.sidebar}>
+          <FormControl marginBottom="spacingL">
+            <FormControl.Label>{t('config.addRulesTo')}</FormControl.Label>
+            <Stack flexDirection="column" alignItems="stretch" spacing="spacingXs">
+              <Select value={toAdd} onChange={(e) => setToAdd(e.target.value)} aria-label={t('config.contentTypeToAdd')}>
+                <Select.Option value="">{t('config.choose')}</Select.Option>
                 {available.map((ct) => (
                   <Select.Option key={ct.id} value={ct.id}>
                     {ct.name} ({ct.id})
@@ -451,18 +634,57 @@ const ConfigScreen = () => {
               </Select>
               <Button
                 variant="primary"
+                size="small"
+                isFullWidth
                 isDisabled={!toAdd}
                 onClick={() => {
                   updateCt(toAdd, []);
+                  setSelected(toAdd);
                   setToAdd('');
                 }}
               >
-                Ajouter
+                {t('config.add')}
               </Button>
-            </Flex>
+            </Stack>
           </FormControl>
-        </Card>
-      </Stack>
+
+          <Text as="p" fontWeight="fontWeightDemiBold" fontColor="gray700" marginBottom="spacingXs">
+            {t('config.contentTypesWithRules')}
+          </Text>
+          {configured.length === 0 ? (
+            <Text fontColor="gray600">{t('config.noneYet')}</Text>
+          ) : (
+            <NavList aria-label={t('config.contentTypesWithRules')}>
+              {configured.map((ctId) => {
+                const count = rulesByContentType[ctId].length;
+                return (
+                  <NavList.Item
+                    key={ctId}
+                    as="button"
+                    isActive={ctId === currentId}
+                    onClick={() => setSelected(ctId)}
+                  >
+                    <Flex justifyContent="space-between" alignItems="center" gap="spacingXs" fullWidth>
+                      <span>{ctById[ctId]?.name ?? ctId}</span>
+                      <Badge variant={errorsByCt[ctId] ? 'negative' : count ? 'secondary' : 'warning'}>
+                        {errorsByCt[ctId] ? '!' : count}
+                      </Badge>
+                    </Flex>
+                  </NavList.Item>
+                );
+              })}
+            </NavList>
+          )}
+        </Box>
+
+        <Box className={styles.content}>
+          {currentId ? (
+            renderDetail(currentId)
+          ) : (
+            <Note>{t('config.getStarted')}</Note>
+          )}
+        </Box>
+      </Flex>
     </Box>
   );
 };
