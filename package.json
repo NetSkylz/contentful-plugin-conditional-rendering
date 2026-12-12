@@ -27,8 +27,9 @@
     "create-app-definition": "contentful-app-scripts create-app-definition",
     "add-locations": "contentful-app-scripts add-locations",
     "upload": "contentful-app-scripts upload --bundle-dir ./build",
-    "upload-ci": "contentful-app-scripts upload --ci --bundle-dir ./build --organization-id $CONTENTFUL_ORG_ID --definition-id $CONTENTFUL_APP_DEF_ID --token $CONTENTFUL_ACCESS_TOKEN",
-    "setup": "node scripts/setup.mjs"
+    "upload-ci": "node scripts/upload.mjs",
+    "setup": "node scripts/setup.mjs",
+    "migrate": "node scripts/migrate.mjs"
   },
   "eslintConfig": {
     "extends": "react-app"
@@ -53,6 +54,7 @@
     "@types/react": "18.3.13",
     "@types/react-dom": "18.3.1",
     "@vitejs/plugin-react": "^4.0.3",
+    "contentful-migration": "^5.1.1",
     "cross-env": "7.0.3",
     "jsdom": "^26.0.0",
     "typescript": "^5.9.3",
